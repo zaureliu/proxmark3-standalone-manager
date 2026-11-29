@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 from pm3manager.models import Environment
@@ -26,12 +27,14 @@ def essential_files(env: Environment | None) -> dict[str, bool]:
     if env is None:
         return {}
     mapping = {
-        "runme64.bat": env.proxspace_root / "runme64.bat",
-        "msys2_shell.cmd": env.msys_shell,
         "Makefile": env.repo_root / "Makefile",
         "Makefile.hal": env.repo_root / "armsrc" / "Standalone" / "Makefile.hal",
         "pm3": env.repo_root / "pm3",
     }
+    if env.proxspace_root is not None:
+        mapping["runme64.bat"] = env.proxspace_root / "runme64.bat"
+    if env.msys_shell is not None:
+        mapping["msys2_shell.cmd"] = env.msys_shell
     return {name: path.is_file() for name, path in mapping.items()}
 
 
@@ -96,7 +99,7 @@ def _git(repo: Path, args: tuple[str, ...]) -> tuple[int, str, str]:
         encoding="utf-8",
         errors="replace",
         timeout=15,
-        creationflags=CREATE_NO_WINDOW,
+        creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         check=False,
     )
     return completed.returncode, completed.stdout, completed.stderr

@@ -130,6 +130,7 @@ class Observation:
     client_error: str = ""
     commands: tuple[str, ...] = ()
     env_present: bool = False
+    native_linux: bool = False
     proxspace_present: bool = False
     checkout_present: bool = False
     checkout_name: str = ""

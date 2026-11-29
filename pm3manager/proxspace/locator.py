@@ -26,6 +26,7 @@ _VERSION_STRINGS = re.compile(
 )
 _FINGERPRINT_SUFFIXES = {".c", ".h", ".s", ".ld", ".mk"}
 _FINGERPRINT_NAMES = {"Makefile", "Makefile.hal", "Makefile.inc", "Makefile.common", "Makefile.defs", "Makefile.host"}
+_GENERATED_ARM_SOURCES = {"version_pm3.c", "version.c", "fpga_version_info.c"}
 _REPO_NAME = re.compile(r"proxmark3[A-Za-z0-9._-]*")
 
 
@@ -68,7 +69,7 @@ def _accepted_repo(pm3: Path, repo: Path) -> bool:
     return parent in resolved.parents
 
 
-def source_fingerprint(repo: Path) -> str:
+def source_fingerprint(repo: Path, *, ignore_generated: bool = False) -> str:
     """Impressão do código que muda o firmware. Ignora objetos, imagens e links."""
     roots = [repo / "armsrc", repo / "common_arm", repo / "common", repo / "include", repo / "bootrom"]
     extras = [repo / "Makefile", repo / "Makefile.defs", repo / "Makefile.host"]
@@ -81,6 +82,8 @@ def source_fingerprint(repo: Path) -> str:
                 continue
             relative = path.relative_to(repo)
             if "obj" in relative.parts or "deps" in relative.parts:
+                continue
+            if ignore_generated and path.parent == repo / "armsrc" and path.name in _GENERATED_ARM_SOURCES:
                 continue
             if path.name in _FINGERPRINT_NAMES or path.suffix.lower() in _FINGERPRINT_SUFFIXES:
                 files.append(path)

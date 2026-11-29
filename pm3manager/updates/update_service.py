@@ -5,7 +5,12 @@ from __future__ import annotations
 import threading
 
 from pm3manager.updates.github_client import GitHubClient
-from pm3manager.updates.models import LocalInstall, MonitorReport, ProviderReport, Relation
+from pm3manager.updates.models import (
+    LocalInstall,
+    MonitorReport,
+    ProviderReport,
+    Relation,
+)
 from pm3manager.updates.providers import ICEMAN, PROXSPACE
 from pm3manager.updates.update_cache import UpdateCache
 from pm3manager.updates.update_checker import cached_provider, check_provider
@@ -28,7 +33,7 @@ class UpdateService:
     def check(
         self,
         iceman: LocalInstall,
-        proxspace: LocalInstall,
+        proxspace: LocalInstall | None,
         cancel: threading.Event | None = None,
     ) -> MonitorReport:
         if not self._gate.acquire(blocking=False):
@@ -39,7 +44,10 @@ class UpdateService:
             token = cancel or threading.Event()
             return MonitorReport(
                 iceman=check_provider(ICEMAN, iceman, self.client, self.cache, token),
-                proxspace=check_provider(PROXSPACE, proxspace, self.client, self.cache, token),
+                proxspace=(
+                    check_provider(PROXSPACE, proxspace, self.client, self.cache, token)
+                    if proxspace is not None else unavailable(PROXSPACE.key, PROXSPACE.title, PROXSPACE.web, LocalInstall())
+                ),
             )
         finally:
             self._gate.release()
@@ -47,13 +55,16 @@ class UpdateService:
     def cached_view(
         self,
         iceman: LocalInstall,
-        proxspace: LocalInstall,
+        proxspace: LocalInstall | None,
         *,
         keep_stored_local: bool = False,
     ) -> MonitorReport:
         return MonitorReport(
             iceman=cached_provider(ICEMAN, iceman, self.cache, keep_stored_local=keep_stored_local),
-            proxspace=cached_provider(PROXSPACE, proxspace, self.cache, keep_stored_local=keep_stored_local),
+            proxspace=(
+                cached_provider(PROXSPACE, proxspace, self.cache, keep_stored_local=keep_stored_local)
+                if proxspace is not None else unavailable(PROXSPACE.key, PROXSPACE.title, PROXSPACE.web, LocalInstall())
+            ),
         )
 
 

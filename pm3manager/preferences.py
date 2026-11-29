@@ -50,6 +50,8 @@ class Preferences:
     selected_serial: str = ""
     repo_dirname: str = ""
     proxspace_root: str = ""
+    linux_checkout: str = ""
+    linux_serial_port: str = ""
     detected_firmware_kind: str = ""
     detected_mcu: str = ""
     detected_external_flash: str = ""
@@ -99,6 +101,8 @@ class Preferences:
             "detected_bt_addon",
             "repo_dirname",
             "proxspace_root",
+            "linux_checkout",
+            "linux_serial_port",
             "detected_firmware_kind",
             "selected_serial",
             "last_module_id",

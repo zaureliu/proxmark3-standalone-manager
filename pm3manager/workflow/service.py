@@ -14,36 +14,34 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pm3manager.build.compiler import (
+    FULLIMAGE_REL,
     assert_make_accepted,
-    client_ready,
     preserve_bootrom,
     publish_fullimage,
     restore_snapshot,
-    run_build,
     snapshot_artifacts,
     validate_fullimage,
 )
 from pm3manager.cache.store import FirmwareCache
 from pm3manager.errors import AppError
-from pm3manager.flash.flasher import (
-    classify_flash_output,
-    flash_script,
-    plan_flash,
-    verify_script,
-)
-from pm3manager.hardware.detector import match_after_reboot
+from pm3manager.flash.flasher import classify_flash_output
 from pm3manager.hardware.identity import parse_identity
 from pm3manager.hardware.profile import HardwareProfile, operation_block
-from pm3manager.hardware.serial_lock import port_is_free
 from pm3manager.logging_setup import audit, log
 from pm3manager.messages import Msg
-from pm3manager.models import BuildConfig, Device, Environment, IdentityReport, Module, OperationResult
-from pm3manager.textutil import normalize_com
+from pm3manager.models import (
+    BuildConfig,
+    Device,
+    Environment,
+    IdentityReport,
+    Module,
+    OperationResult,
+)
 from pm3manager.modules.catalog import can_apply
 from pm3manager.paths import data_dir
+from pm3manager.platform import backend_for
 from pm3manager.preferences import Preferences
 from pm3manager.proxspace.makefile import MakefileSession
-from pm3manager.proxspace.shell import ProxSpaceShell
 from pm3manager.workflow.lock import OperationLock
 
 StageCallback = Callable[[str, str], None]
@@ -117,7 +115,7 @@ class ManagerService:
         self,
         env: Environment,
         prefs: Preferences,
-        shell: ProxSpaceShell,
+        shell,
         cache: FirmwareCache,
         lock: OperationLock,
         detect: Callable[[], list[Device]] | None = None,
@@ -130,7 +128,8 @@ class ManagerService:
         self.cache = cache
         self.lock = lock
         self.detect = detect or (lambda: [])
-        self.port_free = port_free or port_is_free
+        self.backend = backend_for(env.platform_name)
+        self.port_free = port_free or self.backend.port_free
         self.sleeper = sleeper or time.sleep
         self.toolchain = ""
 
@@ -191,10 +190,7 @@ class ManagerService:
     def ensure_toolchain(self) -> str:
         if self.toolchain:
             return self.toolchain
-        result = self.shell.run_script(
-            "#!/bin/bash\nset -eu\narm-none-eabi-gcc --version\n",
-            timeout=60,
-        )
+        result = self.backend.toolchain(self.shell)
         for line in result.output.splitlines():
             if "gcc" in line.lower():
                 self.toolchain = line.strip()
@@ -272,7 +268,7 @@ class ManagerService:
             return result
         config = build_config(module.id, self.prefs)
         if flash_authorized:
-            plan = plan_flash(self.detect(), device)
+            plan = self.backend.plan_flash(self.detect(), device)
             if not plan.allowed:
                 result = OperationResult(False, plan.code, plan.message, "blocked", stage="gravação")
                 self._record(result, module.id)
@@ -308,6 +304,8 @@ class ManagerService:
         if device is not None:
             report = self._preflight(device, on_log)
             if report is not None:
+                if self.backend.native and report.protocol_mismatch:
+                    raise AppError("E107", Msg.CLIENT_PROTOCOL_MISMATCH, report.summary)
                 # A imagem já compilada não muda de tamanho só porque o hw version chegou agora.
                 blocked = incompatible_flash(self.prefs, config, report)
                 if blocked:
@@ -322,7 +320,9 @@ class ManagerService:
                     )
                     self._record(result, module.id)
                     return result
-        return self._flash(module, device, on_stage, on_log)
+        return self._flash(
+            module, device, on_stage, on_log, expected_digest=compiled.details.get("sha256", ""),
+        )
 
     def _compile_only(
         self,
@@ -349,28 +349,33 @@ class ManagerService:
             return result
         config = build_config(module.id, self.prefs)
         self._stage(on_stage, "Consultando ferramentas", "Compilando")
+        if self.backend.native:
+            self.env.source_fingerprint = self.backend.fingerprint(self.env.repo_root)
         toolchain = self.ensure_toolchain()
         backup_dir = data_dir() / "backups"
-        image = self.env.repo_root / "armsrc" / "obj" / "fullimage.elf"
+        image = self.env.repo_root / FULLIMAGE_REL
         if not force_rebuild:
             cached = self.cache.lookup(self.env, config, toolchain)
-            if cached and client_ready(self.env.repo_root):
+            if cached and self.backend.client_ready(self.env.repo_root):
                 self._stage(on_stage, "Reutilizando cache", "Compilando")
                 self._log(on_log, f"Cache válido para {module.id}. A compilação não será repetida.\n")
-                backup = publish_fullimage(self.env.repo_root, cached.image, backup_dir)
-                try:
-                    digest = validate_fullimage(image, self.env.version)
-                except Exception:
-                    if backup is not None and backup.is_file():
-                        shutil.copy2(backup, image)
-                    raise
                 with MakefileSession(
                     self.env.repo_root,
-                    data_dir() / "state",
+                    data_dir() / self.backend.state_directory,
                     backup_dir,
                     config,
+                    native=self.backend.native,
                 ) as session:
-                    session.keep()
+                    backup = publish_fullimage(self.env.repo_root, cached.image, backup_dir)
+                    try:
+                        digest = validate_fullimage(image, self.env.version)
+                        session.keep()
+                    except Exception:
+                        if backup is not None and backup.is_file():
+                            shutil.copy2(backup, image)
+                        else:
+                            image.unlink(missing_ok=True)
+                        raise
                 result = OperationResult(
                     True,
                     "OK100",
@@ -383,14 +388,15 @@ class ManagerService:
                     self._record(result, module.id)
                 return result
         self._stage(on_stage, "Configurando compilação", "Compilando")
-        snapshot = snapshot_artifacts(self.env.repo_root, backup_dir)
+        snapshot = snapshot_artifacts(self.env.repo_root, backup_dir, self.backend.client_artifacts)
         log_path = data_dir() / "logs" / f"build-{module.id}.log"
         try:
             with MakefileSession(
                 self.env.repo_root,
-                data_dir() / "state",
+                data_dir() / self.backend.state_directory,
                 backup_dir,
                 config,
+                native=self.backend.native,
             ) as session:
                 self._stage(on_stage, "Compilando firmware", "Compilando")
                 extras = " ".join(config.extras) if config.extras else "nenhum"
@@ -400,7 +406,7 @@ class ManagerService:
                     f"Compilando {module.id} com PLATFORM={config.platform}, "
                     f"PLATFORM_EXTRAS={extras}, PLATFORM_SIZE={size}, LED_ORDER={config.led_order}.\n",
                 )
-                built = run_build(
+                built = self.backend.build(
                     self.env,
                     self.shell,
                     config,
@@ -412,13 +418,17 @@ class ManagerService:
                 assert_make_accepted(built.output, config)
                 self._stage(on_stage, "Validando artefatos", "Compilando")
                 digest = validate_fullimage(image, self.env.version)
-                if not client_ready(self.env.repo_root):
-                    raise AppError("E201", Msg.COMPILE_FAIL, "proxmark3.exe não foi gerado.")
+                if not self.backend.client_ready(self.env.repo_root):
+                    raise AppError("E201", Msg.COMPILE_FAIL, f"{self.backend.client_label} não foi gerado.")
                 preserve_bootrom(self.env.repo_root, snapshot)
                 stored = self.cache.store(self.env, config, toolchain, image)
                 session.keep()
         except Exception:
-            restore_snapshot(self.env.repo_root, snapshot)
+            restore_snapshot(
+                self.env.repo_root,
+                snapshot,
+                discard_new=self.backend.client_artifacts if self.backend.native else None,
+            )
             preserve_bootrom(self.env.repo_root, snapshot)
             raise
         result = OperationResult(
@@ -439,16 +449,20 @@ class ManagerService:
         device: Device | None,
         on_stage: StageCallback | None,
         on_log: LogCallback | None,
+        *,
+        expected_digest: str = "",
     ) -> OperationResult:
         devices = self.detect()
-        plan = plan_flash(devices, device)
+        plan = self.backend.plan_flash(devices, device)
         if not plan.allowed or plan.device is None:
             result = OperationResult(False, plan.code, plan.message, "blocked", stage=Msg.PREPARE_FLASH)
             self._record(result, module.id)
             return result
         self._stage(on_stage, Msg.PREPARE_FLASH, "Gravando")
         try:
-            validate_fullimage(self.env.repo_root / "armsrc" / "obj" / "fullimage.elf", self.env.version)
+            digest = validate_fullimage(self.env.repo_root / FULLIMAGE_REL, self.env.version)
+            if self.backend.native and expected_digest and digest != expected_digest:
+                raise AppError("E201", "A fullimage mudou após a compilação. Recompile antes de gravar.")
         except AppError as exc:
             result = OperationResult(
                 False,
@@ -466,21 +480,16 @@ class ManagerService:
             "Se o aparelho pedir o botão, desconecte o USB, segure o botão, "
             "conecte o cabo e solte o botão. O aplicativo não pressiona o botão.\n",
         )
-        port = ""
-        if plan.device is not None:
-            try:
-                port = normalize_com(plan.port_arg or plan.device.port)
-            except ValueError:
-                port = ""
-        if port:
-            free, reason = self.port_free(port)
-            if not free and "em uso" in reason.lower():
-                result = OperationResult(False, "E106", reason, "blocked")
-                self._record(result, module.id)
-                return result
-        script = flash_script(self.env.repo_msys, plan.port_arg)
+        reason = self.backend.check_flash_port(plan, self.port_free)
+        if reason:
+            result = OperationResult(False, "E106", reason, "blocked")
+            self._record(result, module.id)
+            return result
         log_path = data_dir() / "logs" / f"flash-{module.id}.log"
-        flashed = self.shell.run_script(script, timeout=300, on_line=self._file_and_ui(log_path, on_log))
+        flashed = self.backend.flash(
+            self.env, self.shell, plan.port_arg, self.env.repo_root / FULLIMAGE_REL,
+            self._file_and_ui(log_path, on_log),
+        )
         if classify_flash_output(flashed.exit_code, flashed.output) != "command_ok":
             result = OperationResult(
                 False,
@@ -514,11 +523,7 @@ class ManagerService:
 
     def _validate_after_flash(self, module, device: Device, on_stage, on_log) -> OperationResult:
         self._stage(on_stage, "Validando comunicação", "Validando")
-        checked = self.shell.run_script(
-            verify_script(self.env.repo_msys, device.port),
-            timeout=120,
-            on_line=on_log,
-        )
+        checked = self.backend.verify(self.env, self.shell, device.port, on_log)
         report = parse_identity(checked.output, exit_code=checked.exit_code, expected_version=self.env.version)
         self._log(on_log, report.summary + "\n")
         if report.communication_ok:
@@ -620,17 +625,17 @@ class ManagerService:
             self._record(result, "")
             return result
         self._stage(on_stage, "Verificando dispositivo", "Verificando")
-        checked = self.shell.run_script(
-            verify_script(self.env.repo_msys, device.port),
-            timeout=120,
-            on_line=on_log,
-        )
+        checked = self.backend.verify(self.env, self.shell, device.port, on_log)
         report = parse_identity(checked.output, exit_code=checked.exit_code, expected_version=self.env.version)
         self._log(on_log, report.summary + "\n")
         if report.communication_ok:
             self._remember_hardware(report)
         details = self._identity_details(report, {"port": device.port})
-        if report.communication_ok and report.firmware_kind == "RDV4":
+        if report.protocol_mismatch:
+            result = OperationResult(
+                False, "E107", Msg.CLIENT_PROTOCOL_MISMATCH, "comm_error", technical=report.summary,
+            )
+        elif report.communication_ok and report.firmware_kind == "RDV4":
             result = OperationResult(
                 True,
                 "OK202",
@@ -675,7 +680,7 @@ class ManagerService:
         waited = 0
         while waited <= 45:
             devices = self.detect()
-            found = match_after_reboot(previous, devices)
+            found = self.backend.reconnect(previous, devices)
             if found is not None:
                 self._log(on_log, Msg.detected(found.port) + "\n")
                 return found
@@ -685,15 +690,11 @@ class ManagerService:
         return None
 
     def _preflight(self, device: Device, on_log: LogCallback | None) -> IdentityReport | None:
-        checked = self.shell.run_script(
-            verify_script(self.env.repo_msys, device.port),
-            timeout=120,
-            on_line=on_log,
-        )
+        checked = self.backend.verify(self.env, self.shell, device.port, on_log)
         report = parse_identity(checked.output, exit_code=checked.exit_code, expected_version=self.env.version)
         self._log(on_log, report.summary + "\n")
         if not report.communication_ok:
-            return None
+            return report if report.protocol_mismatch else None
         self._remember_hardware(report)
         return report
 

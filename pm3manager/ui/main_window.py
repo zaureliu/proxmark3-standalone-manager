@@ -7,8 +7,8 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import QElapsedTimer, QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtCore import QElapsedTimer, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (
 )
 
 from pm3manager import __version__
-from pm3manager.errors import AppError
 from pm3manager.compatibility.engine import (
     FILTERS,
     Verdict,
@@ -47,6 +46,7 @@ from pm3manager.compatibility.engine import (
     passes_filter,
 )
 from pm3manager.compatibility.rules import load_checkout_rules, shallow_checkout
+from pm3manager.errors import AppError
 from pm3manager.hardware.detector import detect_devices
 from pm3manager.hardware.profile import (
     IdConfidence,
@@ -57,7 +57,6 @@ from pm3manager.hardware.profile import (
     operation_block,
     read_make_assignments,
 )
-from pm3manager.hardware.serial_lock import port_is_free
 from pm3manager.hardware.session import (
     IdentificationCache,
     ProbeAction,
@@ -65,20 +64,26 @@ from pm3manager.hardware.session import (
     choose_probe,
     probe_profile,
 )
+from pm3manager.logging_setup import environment_name, latest_log_file, setup_logging
 from pm3manager.messages import Msg
-from pm3manager.models import COMPATIBILITY_LABEL, Compatibility, Confidence, Device, Module
+from pm3manager.models import (
+    COMPATIBILITY_LABEL,
+    Compatibility,
+    Confidence,
+    Device,
+    Module,
+)
 from pm3manager.modules.catalog import can_apply, filter_modules
 from pm3manager.paths import resource_path
-from pm3manager.client.launcher import launch_client
-from pm3manager.logging_setup import environment_name, latest_log_file, setup_logging
+from pm3manager.platform import backend_for
+from pm3manager.preferences import Preferences
 from pm3manager.ui.diagnostics_panel import DiagnosticsPanel
-from pm3manager.ui.identify_worker import IdentifyWorker
 from pm3manager.ui.guide_panel import GuidePanel
+from pm3manager.ui.identify_worker import IdentifyWorker
 from pm3manager.ui.presentation import present_result
 from pm3manager.ui.theme import LOG_KIND_COLORS, STATUS_COLORS, STYLESHEET
 from pm3manager.ui.updates_panel import UpdatesPanel
 from pm3manager.ui.worker import ServiceWorker
-from pm3manager.preferences import Preferences
 from pm3manager.workflow.context import AppContext
 from pm3manager.workflow.service import ManagerService, build_config, incompatible_flash
 
@@ -487,7 +492,8 @@ class MainWindow(QMainWindow):
         body_layout.setContentsMargins(0, 0, 2, 0)
         body_layout.setSpacing(10)
 
-        ports = _section(body_layout, "Porta COM")
+        backend = self.service.backend
+        ports = _section(body_layout, backend.port_label)
         self.device_combo = QComboBox()
         self.device_combo.currentIndexChanged.connect(self._device_changed)
         self.device_combo.setMinimumHeight(self._comfortable_height(self.device_combo))
@@ -495,13 +501,13 @@ class MainWindow(QMainWindow):
         ports.addWidget(self._labeled_value("Porta detectada", "port"))
         ports.addWidget(self._labeled_value("Confiança", "usb"))
 
-        space = _section(body_layout, "ProxSpace")
-        self.proxspace_label = QLabel(str(self.context.env.proxspace_root))
+        space = _section(body_layout, backend.label)
+        self.proxspace_label = QLabel(str(self._environment_path()))
         self.proxspace_label.setWordWrap(True)
         self.proxspace_label.setObjectName("muted")
         self.proxspace_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         space.addWidget(self.proxspace_label)
-        self.proxspace_button = QPushButton("Selecionar ProxSpace")
+        self.proxspace_button = QPushButton("Selecionar checkout Iceman" if self._native else "Selecionar ProxSpace")
         self.proxspace_button.clicked.connect(self._choose_proxspace)
         self.proxspace_button.setMinimumHeight(self._comfortable_height(self.proxspace_button))
         space.addWidget(self.proxspace_button)
@@ -512,6 +518,8 @@ class MainWindow(QMainWindow):
         self.repo_combo.setMinimumHeight(self._comfortable_height(self.repo_combo))
         checkout.addWidget(self.repo_combo)
         self._populate_repo_combo()
+        checkout.itemAt(0).widget().setVisible(not self._native)
+        self.repo_combo.setVisible(not self._native)
 
         hardware = _section(body_layout, "Hardware")
         hardware.addWidget(self._labeled_value("Hardware", "hardware"))
@@ -779,11 +787,17 @@ class MainWindow(QMainWindow):
         self.device_combo.clear()
         if not devices:
             self.device_combo.addItem("Nenhum Proxmark3 detectado", None)
+        if self._native and len(devices) > 1:
+            self.device_combo.addItem("Selecione o dispositivo serial", None)
         for device in devices:
             suffix = "" if device.confidence == Confidence.HIGH else " — identificação não confiável"
-            self.device_combo.addItem(device.label + suffix, device.identity_key)
+            self.device_combo.addItem(device.label + suffix, self._device_key(device))
         chosen = -1
-        wanted = self.context.prefs.selected_serial or (previous.identity_key if previous else "")
+        prefs = self.context.prefs
+        wanted = prefs.linux_serial_port if self._native else prefs.selected_serial
+        if not self._native and wanted and not wanted.startswith(("serial:", "port:")):
+            wanted = f"serial:{wanted}"
+        wanted = wanted or (self._device_key(previous) if previous else "")
         if wanted:
             for index in range(self.device_combo.count()):
                 if self.device_combo.itemData(index) == wanted:
@@ -808,13 +822,15 @@ class MainWindow(QMainWindow):
     def _selected_device(self) -> Device | None:
         key = self.device_combo.currentData() if hasattr(self, "device_combo") else None
         for device in self._devices:
-            if device.identity_key == key:
+            if self._device_key(device) == key:
                 return device
         return None
 
     def _device_changed(self) -> None:
         device = self._selected_device()
-        if device and device.serial_number:
+        if self._native:
+            self.context.prefs.linux_serial_port = device.port if device else ""
+        elif device and device.serial_number:
             self.context.prefs.selected_serial = device.serial_number
         elif device:
             self.context.prefs.selected_serial = device.identity_key
@@ -830,7 +846,7 @@ class MainWindow(QMainWindow):
             self.device_labels["port"].setText("—")
             self.device_labels["usb"].setText("Desconectado")
             if announce and not self._busy:
-                self.summary_label.setText(Msg.NOT_FOUND)
+                self.summary_label.setText("Selecione o dispositivo serial." if self._devices else Msg.NOT_FOUND)
             self._update_actions()
             return
         self.device_labels["hardware"].setText(_hardware_caption(device, self.context.prefs))
@@ -838,7 +854,8 @@ class MainWindow(QMainWindow):
         confidence = "Alta" if device.confidence == Confidence.HIGH else "Não confiável"
         self.device_labels["usb"].setText(f"{confidence}. {device.reason}")
         if announce and not self._busy and device.confidence == Confidence.HIGH:
-            self.summary_label.setText(Msg.detected(device.port))
+            reason = self.service.backend.port_error(device.port)
+            self.summary_label.setText(reason or Msg.detected(device.port))
         elif announce and not self._busy:
             self.summary_label.setText(Msg.MODEL_UNCONFIRMED)
         self._update_actions()
@@ -1073,24 +1090,40 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self.repo_combo.setCurrentIndex(index)
         self.repo_combo.blockSignals(False)
-        self.proxspace_label.setText(str(self.context.env.proxspace_root))
+        self.proxspace_label.setText(str(self._environment_path()))
         if hasattr(self, "subtitle"):
             self.subtitle.setText(self._subtitle_text())
+
+    @property
+    def _native(self) -> bool:
+        return self.context.env.platform_name == "linux"
+
+    def _device_key(self, device: Device) -> str:
+        return device.port if self._native else device.identity_key
+
+    def _environment_path(self):
+        return self.context.env.proxspace_root or self.context.env.repo_root
 
     def _choose_proxspace(self) -> None:
         if self._busy:
             return
         chosen = QFileDialog.getExistingDirectory(
             self,
-            "Selecionar a pasta do ProxSpace",
-            self.context.prefs.proxspace_root or str(self.context.env.proxspace_root),
+            "Selecionar o checkout Iceman" if self._native else "Selecionar a pasta do ProxSpace",
+            str(self._environment_path()),
         )
         if not chosen:
             return
-        self.context.prefs.proxspace_root = chosen
-        self.context.prefs.repo_dirname = ""
-        self.context.prefs.save()
-        self._reload_context()
+        prefs = self.context.prefs
+        field = self.service.backend.path_field
+        previous = getattr(prefs, field)
+        setattr(prefs, field, chosen)
+        if not self._native:
+            prefs.repo_dirname = ""
+        prefs.save()
+        if not self._reload_context() and self._native:
+            setattr(prefs, field, previous)
+            prefs.save()
 
     def _repo_changed(self, name: str) -> None:
         if self._busy or not name or name == self.context.env.repo_root.name:
@@ -1118,9 +1151,9 @@ class MainWindow(QMainWindow):
         self.guide_panel.show_module(module.id)
         self._pages.setCurrentWidget(self.guide_panel)
 
-    def _reload_context(self) -> None:
+    def _reload_context(self) -> bool:
         if self._busy or self._diagnostic_busy:
-            return
+            return False
         try:
             fresh = AppContext.load()
         except AppError as exc:
@@ -1129,7 +1162,7 @@ class MainWindow(QMainWindow):
                 "Proxmark3 Standalone Manager",
                 f"{exc.message}\n\nCódigo: {exc.code}\n\n{exc.technical}",
             )
-            return
+            return False
         self.context = fresh
         self._consume_authorization = False
         self.authorize_check.blockSignals(True)
@@ -1149,7 +1182,7 @@ class MainWindow(QMainWindow):
         self._sync_hardware_controls()
         self._refresh_config_text()
         self._refresh_firmware_label()
-        self.summary_label.setText(f"ProxSpace em uso: {fresh.env.proxspace_root}")
+        self.summary_label.setText(f"{self.service.backend.label} em uso: {self._environment_path()}")
         if hasattr(self, "updates_panel"):
             self.updates_panel.rebind(fresh)
         if hasattr(self, "diagnostics_panel"):
@@ -1160,6 +1193,8 @@ class MainWindow(QMainWindow):
         self._rules_repo = ""
         self._identify_cache.invalidate()
         self._after_devices()
+        return True
+
 
     def _spi_toggled(self, checked: bool) -> None:
         self.context.prefs.spi_flash_confirmada = checked
@@ -1278,7 +1313,7 @@ class MainWindow(QMainWindow):
             self.summary_label.setText(Msg.NOT_FOUND if device is None else Msg.MODEL_UNCONFIRMED)
             return
         try:
-            launch_client(self.context.env, device.port, self.context.shell.work_dir)
+            self.service.backend.launch(self.context.env, device.port, self.context.shell.work_dir)
         except AppError as exc:
             self._append_log(f"{exc.message}\n{exc.technical}\n")
             self.summary_label.setText(exc.message)
@@ -1311,7 +1346,7 @@ class MainWindow(QMainWindow):
         button = QPushButton("Abrir pasta de logs")
         def _open_folder() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            os.startfile(path.parent)  # noqa: S606 - pasta local do aplicativo
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
         button.clicked.connect(_open_folder)
         layout.addWidget(button)
@@ -1647,7 +1682,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "device_identity"):
             return
         device = self._selected_device()
-        key = device.identity_key if device is not None else ""
+        key = self._device_key(device) if device is not None else ""
         if authorization_invalidated(self._bound_identity_key, key):
             self._revoke_flash_authorization(update_summary=False)
             self._identify_cache.invalidate()
@@ -1702,7 +1737,7 @@ class MainWindow(QMainWindow):
             return
         if self._identify_worker is not None and self._identify_worker.isRunning():
             return
-        free, _reason = port_is_free(device.port)
+        free, _reason = self.service.port_free(device.port)
         if not free:
             self._publish_observed(deferred=True)
             return
@@ -1715,7 +1750,7 @@ class MainWindow(QMainWindow):
                 env=self.context.env,
                 device=device,
                 lock=self.context.lock,
-                port_free=port_is_free,
+                port_free=self.service.port_free,
                 cancel=cancel,
                 device_count=len(self._devices),
                 configured_platform=platform,
@@ -1978,26 +2013,30 @@ def _load_context_with_prompt() -> AppContext | None:
         try:
             return AppContext.load()
         except AppError as exc:
-            if exc.code != "E001":
+            if exc.code not in {"E001", "E002"} or (
+                exc.code == "E002" and not backend_for().native
+            ):
                 QMessageBox.critical(
                     None,
                     "Proxmark3 Standalone Manager",
                     f"{exc.message}\n\nCódigo: {exc.code}\n\n{exc.technical}",
                 )
                 return None
+            backend = backend_for()
+            label = "checkout Iceman" if backend.path_field == "linux_checkout" else "ProxSpace"
             answer = QMessageBox.question(
                 None,
-                "ProxSpace não encontrado",
-                f"{exc.message}\n\n{exc.technical}\n\nDeseja selecionar a pasta do ProxSpace?",
+                f"{label} indisponível",
+                f"{exc.message}\n\n{exc.technical}\n\nDeseja selecionar a pasta de {label}?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return None
-            chosen = QFileDialog.getExistingDirectory(None, "Selecionar a pasta do ProxSpace")
+            chosen = QFileDialog.getExistingDirectory(None, f"Selecionar a pasta de {label}")
             if not chosen:
                 return None
             prefs = Preferences.load()
-            prefs.proxspace_root = chosen
+            setattr(prefs, backend.path_field, chosen)
             prefs.save()
 
 

@@ -1,7 +1,8 @@
 # Proxmark3 Standalone Manager
 
-Desktop application for choosing a Standalone module, compiling it with an
-existing ProxSpace installation, and writing the resulting fullimage only
+Desktop application for choosing a Standalone module, compiling it with
+an existing ProxSpace installation on Windows or a native Iceman checkout on
+Linux Mint, and writing the resulting fullimage only
 when you explicitly authorize that one operation.
 
 The window is in Brazilian Portuguese. This repository is the manager. It
@@ -48,8 +49,8 @@ This repository does not supply that permission for Qt or PySide6.
   project.
 - Lists Standalone modules from that checkout's `Makefile.hal` and marks
   them compatible, flash-dependent, uncertain, or incompatible.
-- Detects a Proxmark3 COM port from the USB IDs below. The port number is
-  not fixed.
+- Detects a Proxmark3 serial device from the USB IDs below. Windows uses COM
+  ports and Linux prefers persistent serial device links.
 - Reads `hw version` and `hw status` through the official client.
 - Compiles with `PLATFORM=PM3GENERIC` and `LED_ORDER=PM3EASY`. The LED
   setting selects AT91SAM7S support. It does not identify the board as an
@@ -60,8 +61,8 @@ This repository does not supply that permission for Qt or PySide6.
 - Flashes only the fullimage, and only for the Apply operation you
   authorized. The bootloader is not updated. `pm3-flash-all` and
   `--unlock-bootloader` are not used.
-- Restores the checkout's `Makefile.platform` after a build. An interrupted
-  build is restored on the next startup and is not flashed again.
+- Keeps the checkout's `Makefile.platform` after a successful build and
+  restores it after a failure or interrupted build.
 - Reports a partial post-flash check as `OK210`. It does not claim the
   Standalone module was identified.
 - Can diagnose an RDV4. It does not compile or flash an RDV4 image.
@@ -91,7 +92,7 @@ This repository does not supply that permission for Qt or PySide6.
 
 Compiling without flashing is a normal, supported action.
 
-## Requirements
+## Windows requirements
 
 - 64-bit Windows with a working USB port.
 - Python 3.11 or newer, with the `py` launcher. Continuous integration uses
@@ -110,7 +111,7 @@ test suite. The compiler, `make`, and the Proxmark client come from
 ProxSpace. They are not Python dependencies. Versions and licenses:
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Quick start
+## Windows quick start
 
 Run these commands from a new directory. They do not flash a device.
 
@@ -138,7 +139,102 @@ asked, or use **Selecionar ProxSpace**. Then connect the Proxmark3, use
 authorization only when the next **Aplicar módulo** should run
 `pm3-flash-fullimage`.
 
-## Installation
+## Linux / Linux Mint
+
+### Dependencies and installation
+
+Use Python 3.11 or newer, a desktop session and a local Iceman checkout you
+trust. The Manager uses PySide6 and pyserial. The native client and firmware
+build use GNU make, the host C/C++ compiler, ARM GCC/Newlib, readline, Bzip2
+and LZ4. The corresponding APT packages on Linux Mint 22.3 are:
+
+```bash
+sudo apt install --no-install-recommends python3-venv git build-essential pkg-config \
+  gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
+  libreadline-dev libbz2-dev liblz4-dev
+```
+
+The Linux Mint 22.3 build was verified with these compiler and library
+components, using a temporary toolchain for the test.
+
+For optional features such as the Iceman client's Qt plotting and Bluetooth,
+see the [Iceman Linux installation guide](https://github.com/RfidResearchGroup/proxmark3/blob/master/doc/md/Installation_Instructions/Linux-Installation-Instructions.md).
+If Qt reports that its XCB plugin cannot load, check for the
+`libxcb-cursor0` system package.
+
+From the Manager repository:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+python -m pm3manager
+```
+
+When prompted, select the root of the local Proxmark3/Iceman checkout. To
+create one, run `git clone https://github.com/RfidResearchGroup/proxmark3.git`
+in a directory of your choice. Change it later under **Ambiente Linux nativo**
+using **Selecionar checkout Iceman**. The Manager stores the checkout and
+preferred serial device in its Linux data directory under
+`${XDG_DATA_HOME:-~/.local/share}/Proxmark3StandaloneManager`.
+
+### Serial detection and permissions
+
+The Manager matches supported USB IDs through pyserial and checks
+`/dev/serial/by-id`, then `/dev/ttyACM*`, then `/dev/ttyUSB*`. A stable
+`by-id` link keeps the same selection when the kernel changes the tty number.
+For example, a Proxmark3 Easy can appear as
+`/dev/serial/by-id/usb-proxmark.org_proxmark3_iceman__SERIAL-if00`.
+With multiple devices, choose the intended one in **Dispositivo serial Linux**.
+An unrecognized USB serial adapter alone is insufficient to authorize flash.
+
+If the port is visible but access is denied, check your group membership with
+`id -nG`. To grant membership, run `sudo usermod -aG dialout "$USER"` and sign
+out and back in. If the port still lacks access or ModemManager interferes,
+use the checkout's [official udev rules](https://github.com/RfidResearchGroup/proxmark3/blob/master/driver/77-pm3-usb-device-blacklist-dialout.rules).
+Run the Manager as your normal user.
+
+### Build, flash and client
+
+- **Recompilar** updates the checkout's `Makefile.platform`, cleans the
+  fullimage and client targets, and runs `make -j` with bounded parallelism.
+  The Iceman build generates `armsrc/obj/fullimage.elf` and the native client.
+  Build and flash output is streamed to the GUI. The Manager keeps a successful
+  configuration and restores the previous Makefile on a failed build.
+- **Aplicar módulo** uses a compatible cached image or builds one. With flash
+  explicitly authorized, the Manager passes the selected serial path and
+  fullimage path to the checkout's official `proxmark3` client in flash mode.
+  It checks the exit status and completion output, waits for the same device
+  to return, and runs the existing post-flash verification.
+- **Abrir cliente Proxmark3** opens the checkout's native client in a supported
+  terminal (GNOME, Xfce, MATE or xterm). An installed `proxmark3` on the
+  `PATH` is a fallback for interactive use and read-only diagnostics.
+
+### Known limitations
+
+This phase runs from Python source. The Linux build uses the upstream GNU
+make targets and their layout. If an older bootloader changes both the USB
+identity and the device link during the flash, the official client may time
+out waiting for the selected serial path. Use a direct USB connection and
+investigate the exact device and checkout in the logs before retrying.
+A client built from a different Iceman revision can reject the installed
+firmware's serial protocol. The Manager reports the mismatch during verification
+and diagnostics. On Linux, this also stops the pre-flash check. Select and
+compile the matching checkout before retrying. On the test device, the
+`v4.23346` client communicated with firmware using protocol v11, while the
+newer client expected v13. The same hardware
+compatibility restrictions apply on both platforms.
+Physical flash and bootloader reconnect on Linux still need hardware
+validation. Build and recovery coordinate between Manager instances that share
+the same data directory. External builds use the checkout directly and
+should run separately.
+
+The offscreen Qt layout test
+`test_controles_operacionais_permanecem_visiveis_apos_rolagem`
+fails at the Updates button containment check on both the original `main`
+and the Linux support branch in the reviewed environment.
+
+## Windows installation
 
 The complete Windows procedure — Python, ProxSpace, the Iceman checkout,
 this clone, the virtual environment, device detection, compilation, and

@@ -125,10 +125,10 @@ class BuildConfig:
 
 @dataclass
 class Environment:
-    proxspace_root: Path
+    proxspace_root: Path | None
     repo_root: Path
     repo_msys: str
-    msys_shell: Path
+    msys_shell: Path | None
     version: str
     commit: str
     build_time: str
@@ -136,6 +136,7 @@ class Environment:
     external_makefile_text: str
     source_fingerprint: str
     available_repos: tuple[str, ...] = ()
+    platform_name: str = "windows"
 
 
 @dataclass
@@ -169,3 +170,4 @@ class IdentityReport:
     external_flash_size: str = ""
     smartcard: str = ""
     bt_addon: str = ""
+    protocol_mismatch: str = ""

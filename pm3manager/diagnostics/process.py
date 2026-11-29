@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import queue
+import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -26,9 +29,16 @@ def run_process(
     timeout: float,
     cancel: threading.Event,
     popen=None,
+    on_line=None,
+    native: bool | None = None,
 ) -> ProcessResult:
     """A leitura da saída fica noutra thread para o timeout não depender de uma linha nova."""
+    if native is None:
+        native = sys.platform != "win32"
     factory = popen or subprocess.Popen
+    options = (
+        {"start_new_session": True} if native else {"creationflags": CREATE_NO_WINDOW}
+    )
     process = factory(
         command,
         cwd=cwd,
@@ -38,7 +48,7 @@ def run_process(
         text=True,
         encoding="utf-8",
         errors="replace",
-        creationflags=CREATE_NO_WINDOW,
+        **options,
     )
     lines: queue.Queue[str | None] = queue.Queue()
 
@@ -61,16 +71,29 @@ def run_process(
     started = time.monotonic()
     timed_out = False
     cancelled = False
+    stream_ended = False
+
+    def stop() -> None:
+        if native:
+            _kill_tree(process.pid, native=True)
+        else:
+            _kill_tree(process.pid)
+
     try:
         while True:
             if cancel.is_set():
                 cancelled = True
-                _kill_tree(process.pid)
+                stop()
                 break
             if time.monotonic() - started > timeout:
                 timed_out = True
-                _kill_tree(process.pid)
+                stop()
                 break
+            if stream_ended:
+                if process.poll() is not None:
+                    break
+                cancel.wait(0.05)
+                continue
             try:
                 line = lines.get(timeout=0.05)
             except queue.Empty:
@@ -82,17 +105,22 @@ def run_process(
                 else:
                     continue
             if line is None:
-                break
+                stream_ended = True
+                continue
             chunks.append(line)
+            if on_line:
+                on_line(line)
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            _kill_tree(process.pid)
+            stop()
             process.wait(timeout=5)
     finally:
         if process.poll() is None:
-            _kill_tree(process.pid)
+            stop()
         reader.join(timeout=2)
+        if not reader.is_alive() and process.stdout is not None:
+            process.stdout.close()
     output = "".join(chunks)
     if timed_out:
         output += "\nTempo esgotado.\n"
@@ -101,7 +129,13 @@ def run_process(
     return ProcessResult(process.returncode or 0, output, timed_out, cancelled)
 
 
-def _kill_tree(pid: int) -> None:
+def _kill_tree(pid: int, *, native: bool = False) -> None:
+    if native:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return
     subprocess.run(
         ["taskkill", "/F", "/T", "/PID", str(pid)],
         capture_output=True,

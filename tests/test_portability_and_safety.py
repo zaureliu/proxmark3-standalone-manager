@@ -56,6 +56,8 @@ def test_descoberta_explicita_aceita_espaco_e_escolhe_versao_maior(tmp_path):
     assert env.repo_root.name == "proxmark3-v4.10.0"
     assert env.available_repos == ("proxmark3-v4.10.0", "proxmark3-v4.9.0")
     assert " " in str(env.proxspace_root)
+    if os.name != "nt":
+        return
     script = root / "tarefa.sh"
     script.write_text("echo ok\n", encoding="utf-8")
     msys = to_msys_path(script)
@@ -77,6 +79,9 @@ def test_caminho_invalido_nao_cai_na_instalacao_existente(tmp_path, monkeypatch)
 
 
 def test_preferencia_salva_invalida_nao_e_substituida(tmp_path, monkeypatch):
+    from pm3manager.platform.windows import WindowsBackend
+
+    monkeypatch.setattr("pm3manager.workflow.context.backend_for", WindowsBackend)
     for name in ("preferences", "paths", "workflow.context"):
         monkeypatch.setattr(f"pm3manager.{name}.data_dir", lambda: tmp_path)
     Preferences(proxspace_root=str(tmp_path / "errado")).save()
@@ -95,6 +100,7 @@ def test_variavel_de_ambiente_valida_tem_prioridade(tmp_path, monkeypatch):
     assert env.repo_root.name == "proxmark3-v4.8.0"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Conversão MSYS lê a unidade do Windows")
 def test_bash_sem_espaco_permanece_sem_aspas(tmp_path):
     script = tmp_path / "task-seguro.sh"
     script.write_text("echo ok\n", encoding="utf-8")

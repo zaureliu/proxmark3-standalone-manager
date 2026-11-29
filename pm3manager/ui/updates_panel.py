@@ -176,6 +176,10 @@ class UpdatesPanel(QFrame):
         iceman, proxspace = self._locals()
         return self.service.check(iceman, proxspace, self._cancel)
 
+    @property
+    def _native(self) -> bool:
+        return self.context.env.platform_name == "linux"
+
     def _build(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
@@ -210,6 +214,7 @@ class UpdatesPanel(QFrame):
             label.setObjectName("value")
             label.setTextFormat(Qt.TextFormat.PlainText)
             summary.addWidget(label, 1)
+        self.prox_summary.setVisible(not self._native)
         layout.addLayout(summary)
 
         self.iceman_version = QLabel()
@@ -254,6 +259,7 @@ class UpdatesPanel(QFrame):
                 ("Observação", self.prox_extra),
             ),
         ))
+        self.columns_split.widget(1).setVisible(not self._native)
         self.columns_split.setStretchFactor(0, 1)
         self.columns_split.setStretchFactor(1, 1)
         self._columns_narrow: bool | None = None
@@ -450,7 +456,7 @@ class UpdatesPanel(QFrame):
         self._fill(report.proxspace, self.prox_version, None, self.prox_release, None, self.prox_state, self.prox_when, self.prox_extra)
         self.iceman_link.setText(report.iceman.web_url)
         self.prox_link.setText(report.proxspace.web_url)
-        parts = [report.iceman.message, report.proxspace.message]
+        parts = [item.message for item in self._providers(report)]
         self.status_label.setText("  ·  ".join(part for part in parts if part))
         self.iceman_summary.setText(self._essential_line("Iceman", report.iceman))
         self.prox_summary.setText(self._essential_line("ProxSpace", report.proxspace))
@@ -518,12 +524,15 @@ class UpdatesPanel(QFrame):
             parts.append("com alterações locais")
         return " · ".join(parts)
 
+    def _providers(self, report: MonitorReport):
+        return (report.iceman,) if self._native else (report.iceman, report.proxspace)
+
     def _announce(self, report: MonitorReport) -> None:
         if not self.context.prefs.updates_notify:
             return
         texts = []
         fresh = []
-        for item in (report.iceman, report.proxspace):
+        for item in self._providers(report):
             if item.announce and item.announce_text and item.notification_id:
                 texts.append(item.announce_text)
                 fresh.append(item.notification_id)
@@ -547,9 +556,10 @@ class UpdatesPanel(QFrame):
         if report is None:
             chunks.append("Nenhuma alteração disponível.")
         else:
-            for item in (report.iceman, report.proxspace):
+            for item in self._providers(report):
                 chunks.append(self._change_text(item))
-            chunks.append(compatibility_detail())
+            if not self._native:
+                chunks.append(compatibility_detail())
         self._text_dialog("Alterações", "\n\n".join(chunks))
 
     def _change_text(self, report: ProviderReport) -> str:
@@ -577,7 +587,14 @@ class UpdatesPanel(QFrame):
         return "\n".join(lines)
 
     def _show_instructions(self) -> None:
-        self._text_dialog("Instruções de atualização", INSTRUCTIONS)
+        instructions = INSTRUCTIONS
+        if self._native:
+            instructions = (
+                "O monitor consulta as versões do Iceman. A atualização do checkout é manual. "
+                "Antes de mudar de versão, preserve a configuração local e verifique as mudanças "
+                "de compatibilidade do módulo, do cliente e do firmware."
+            )
+        self._text_dialog("Instruções de atualização", instructions)
 
     def _text_dialog(self, title: str, text: str) -> None:
         dialog = QDialog(self)
@@ -594,6 +611,9 @@ class UpdatesPanel(QFrame):
         dialog.exec()
 
     def _open_github(self) -> None:
+        if self._native:
+            self._open_url(ICEMAN.web)
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle("Abrir no GitHub")
         layout = QVBoxLayout(dialog)
@@ -647,7 +667,7 @@ class UpdatesPanel(QFrame):
             return
         QDesktopServices.openUrl(QUrl(url))
 
-    def _preview(self) -> tuple[LocalInstall, LocalInstall]:
+    def _preview(self) -> tuple[LocalInstall, LocalInstall | None]:
         env: Environment = self.context.env
         version = env.version or ""
         iceman = LocalInstall(
@@ -659,6 +679,8 @@ class UpdatesPanel(QFrame):
             commit="",
             firmware_commit=env.commit or "",
         )
+        if self._native:
+            return iceman, None
         proxspace = LocalInstall(
             present=True,
             kind="desconhecido",
@@ -667,6 +689,6 @@ class UpdatesPanel(QFrame):
         )
         return iceman, proxspace
 
-    def _locals(self) -> tuple[LocalInstall, LocalInstall]:
+    def _locals(self) -> tuple[LocalInstall, LocalInstall | None]:
         env = self.context.env
-        return inspect_iceman(env), inspect_proxspace(env.proxspace_root)
+        return inspect_iceman(env), None if self._native else inspect_proxspace(env.proxspace_root)
