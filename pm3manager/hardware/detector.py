@@ -1,9 +1,9 @@
-"""Identifica Proxmark3 pela enumeração serial do Windows.
+"""Identifica Proxmark3 pela enumeração de portas seriais.
 
 VID/PID aceitos como confiança alta, os mesmos do driver e do script oficial,
 mais o VID 502D:502D que o ``proxmark3.inf`` desta instalação chama de Easy.
-O script ``pm3`` do Iceman não procura esse terceiro VID; a gravação precisa
-então fixar a porta COM. Porta serial genérica não é tratada como Proxmark3.
+No Windows, o script ``pm3`` do Iceman exige que a gravação fixe a porta COM
+para esse terceiro VID. Porta serial genérica não é tratada como Proxmark3.
 """
 
 from __future__ import annotations
@@ -82,7 +82,9 @@ def list_serial_ports() -> list[PortView]:
 
 
 def detect_devices() -> list[Device]:
-    return classify_ports(list_serial_ports())
+    from pm3manager.platform import backend_for
+
+    return backend_for().detect(list_serial_ports())
 
 
 def connection_change(previous: list[Device], current: list[Device]) -> str:

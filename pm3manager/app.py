@@ -57,7 +57,8 @@ def self_check() -> int:
         counts[module.compatibility.value] += 1
     payload = {
         "ok": bool(context.modules),
-        "proxspace": str(context.env.proxspace_root),
+        "platform": context.env.platform_name,
+        "proxspace": str(context.env.proxspace_root or ""),
         "repo": str(context.env.repo_root),
         "version": context.env.version,
         "commit": context.env.commit,

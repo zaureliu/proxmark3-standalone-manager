@@ -35,6 +35,7 @@ echo REPO_OK
     assert "REPO_OK" in result.output
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Atalho .lnk exige Windows e PowerShell")
 def test_atalho_em_pasta_temporaria(tmp_path):
     exe = tmp_path / "Proxmark3StandaloneManager.exe"
     exe.write_bytes(b"MZ")

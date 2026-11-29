@@ -92,7 +92,7 @@ def test_licenca_mit_nomeia_o_titular_e_nao_relicencia_terceiros():
     mirror = (root / "licenses" / "MIT.txt").read_text(encoding="utf-8")
     assert mirror == license_text
     document = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert document["project"]["license"]["text"] == "MIT"
+    assert document["project"]["license"] == "MIT"
     assert document["project"]["authors"][0]["name"] == "Anderson A. Justino"
     notice = (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     assert "does not relicense" in notice

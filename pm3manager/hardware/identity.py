@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from pm3manager.messages import Msg
 from pm3manager.models import IdentityReport
 from pm3manager.textutil import strip_ansi
 
@@ -83,6 +84,14 @@ def _firmware_kind(text: str) -> str:
 def parse_identity(output: str, *, exit_code: int, expected_version: str) -> IdentityReport:
     text = strip_ansi(output or "")
     lowered = text.lower()
+    if "capabilities structure version sent by proxmark3 is not the one expected" in lowered:
+        versions = re.search(r"\((v\d+) != (v\d+)\)", text)
+        detail = f" Firmware: {versions[1]}. Cliente: {versions[2]}." if versions else ""
+        return IdentityReport(
+            False, True, "desconhecido", "desconhecido",
+            Msg.CLIENT_PROTOCOL_MISMATCH + detail, text,
+            protocol_mismatch=detail.strip() or Msg.CLIENT_PROTOCOL_MISMATCH,
+        )
     missing = exit_code != 0 or any(
         token in lowered
         for token in (

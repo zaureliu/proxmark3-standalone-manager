@@ -64,19 +64,11 @@ def validate_fullimage(path: Path, version_token: str) -> str:
     return sha256_file(path)
 
 
-def snapshot_artifacts(repo: Path, backup_dir: Path) -> Path:
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+def snapshot_artifacts(repo: Path, backup_dir: Path, clients: tuple[Path, ...] = (CLIENT_REL,)) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     destination = backup_dir / f"prebuild-{stamp}"
     destination.mkdir(parents=True, exist_ok=True)
-    relatives = (
-        FULLIMAGE_REL,
-        BOOTROM_REL,
-        CLIENT_REL,
-        Path(".Makefile.options.cache"),
-        Path("recovery") / "bootrom.bin",
-        Path("recovery") / "recovery.bin",
-    )
-    for relative in relatives:
+    for relative in _artifact_paths(clients):
         _copy_file(repo / relative, destination / relative)
     bootrom_obj = repo / "bootrom" / "obj"
     if bootrom_obj.is_dir():
@@ -84,9 +76,24 @@ def snapshot_artifacts(repo: Path, backup_dir: Path) -> Path:
     return destination
 
 
-def restore_snapshot(repo: Path, snapshot: Path) -> None:
+def _artifact_paths(clients: tuple[Path, ...]) -> tuple[Path, ...]:
+    return (
+        FULLIMAGE_REL,
+        BOOTROM_REL,
+        *clients,
+        Path(".Makefile.options.cache"),
+        Path("recovery") / "bootrom.bin",
+        Path("recovery") / "recovery.bin",
+    )
+
+
+def restore_snapshot(repo: Path, snapshot: Path, *, discard_new: tuple[Path, ...] | None = None) -> None:
     if not snapshot.is_dir():
         return
+    if discard_new is not None:
+        for relative in _artifact_paths(discard_new):
+            if not (snapshot / relative).is_file():
+                (repo / relative).unlink(missing_ok=True)
     for path in snapshot.rglob("*"):
         if not path.is_file():
             continue
@@ -151,7 +158,7 @@ def publish_fullimage(repo: Path, source: Path, backup_dir: Path) -> Path | None
     destination.parent.mkdir(parents=True, exist_ok=True)
     backup = None
     if destination.is_file():
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         backup = backup_dir / f"fullimage-previous-{stamp}.elf"
         if backup.is_symlink() or backup_dir.is_symlink():
             raise BuildError("E201", "O backup da fullimage é um link. A imagem não foi copiada.", str(backup))
@@ -167,22 +174,26 @@ def assert_make_accepted(output: str, config: BuildConfig) -> None:
 
     text = strip_ansi(output or "")
     problems: list[str] = []
-    if f"PLATFORM:          {config.platform}" not in text:
+    def matches(label: str, expected: str) -> bool:
+        values = {line.partition(":")[2].strip() for line in text.splitlines() if line.startswith(label)}
+        return values == {expected}
+
+    if not matches("PLATFORM:", config.platform):
         problems.append("PLATFORM")
-    if f"Standalone mode:   {config.standalone}" not in text:
+    if not matches("Standalone mode:", config.standalone):
         problems.append("STANDALONE")
     if "Proxmark3 RDV4" in text:
         problems.append("o make ainda anunciou PM3RDV4")
-    if "-DCHIP_AT91SAM7S" not in text:
+    options = [
+        {token.removeprefix("-D") for token in line.partition(":")[2].split()}
+        for line in text.splitlines()
+        if line.startswith("Included options:")
+    ]
+    if not options or any("CHIP_AT91SAM7S" not in item for item in options):
         problems.append("CHIP_AT91SAM7S ausente; PM3GENERIC nesta versão exige LED_ORDER=PM3EASY")
-    if config.extras:
-        extras = " ".join(config.extras)
-        if f"Platform extras:   {extras}" not in text:
-            problems.append("PLATFORM_EXTRAS")
-    elif "Platform extras:   No extra selected" not in text:
+    if not matches("Platform extras:", " ".join(config.extras) or "No extra selected"):
         problems.append("PLATFORM_EXTRAS")
-    size = config.platform_size or "512"
-    if f"PLATFORM_SIZE:     {size}" not in text:
+    if not matches("PLATFORM_SIZE:", config.platform_size or "512"):
         problems.append("PLATFORM_SIZE")
     if problems:
         raise BuildError(

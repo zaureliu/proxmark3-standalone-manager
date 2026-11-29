@@ -24,6 +24,10 @@ def run_client(
     cancel: threading.Event,
 ) -> tuple[int, str, bool, bool, str, tuple[str, ...]]:
     """Devolve código, saída, timeout, cancelamento, erro e os comandos usados."""
+    if env.platform_name == "linux":
+        from pm3manager.platform.linux import run_diagnostics
+
+        return run_diagnostics(env, port, timeout=timeout, cancel=cancel)
     try:
         script = render_script(env.repo_msys, port, SAFE_COMMANDS)
     except (AppError, ValueError) as exc:

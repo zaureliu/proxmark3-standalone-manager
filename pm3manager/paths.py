@@ -51,7 +51,7 @@ def is_development_tree() -> bool:
     como instalação de desenvolvimento.
     """
     if not getattr(sys, "frozen", False):
-        return True
+        return (project_root() / ".pm3manager-root").is_file()
     return _marked_development_root() is not None
 
 
@@ -65,7 +65,7 @@ def user_config_dir() -> Path:
 
 def _dev_marker_root() -> Path | None:
     if not getattr(sys, "frozen", False):
-        return project_root()
+        return project_root() if is_development_tree() else None
     return _marked_development_root()
 
 
@@ -73,6 +73,9 @@ def data_dir() -> Path:
     override = os.environ.get("PM3MANAGER_DATA_DIR", "").strip()
     if override:
         path = Path(override)
+    elif sys.platform.startswith("linux") and not getattr(sys, "frozen", False):
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+        path = base / "Proxmark3StandaloneManager"
     else:
         marker = _dev_marker_root()
         # A instalação de desenvolvimento continua em var/, junto dos backups.

@@ -29,6 +29,7 @@ _UNIQUE = re.compile(
     r"(?i)(unique\s+id\b[^\n]*?)(0x[0-9a-f]+|[0-9a-f]{8,})"
 )
 _SERIAL_LINE = re.compile(r"(?i)(serial(?:\s+number)?\s*[:=]\s*)([^\n]+)")
+_BY_ID = re.compile(r"/dev/serial/by-id/[^\s\"']+")
 _CARD = re.compile(r"(?i)\b(uid|card\s+uid|key\s*[ab]|dump)\b\s*[:=]\s*\S+")
 
 
@@ -41,6 +42,7 @@ def sanitize(text: str, secrets: tuple[str, ...] = ()) -> str:
     cleaned = _SECRET.sub(r"\1=[redigido]", cleaned)
     cleaned = _UNIQUE.sub(r"\1[redigido]", cleaned)
     cleaned = _SERIAL_LINE.sub(r"\1[redigido]", cleaned)
+    cleaned = _BY_ID.sub("/dev/serial/by-id/[redigido]", cleaned)
     cleaned = _CARD.sub(r"\1=[redigido]", cleaned)
     for secret in secrets:
         token = (secret or "").strip()

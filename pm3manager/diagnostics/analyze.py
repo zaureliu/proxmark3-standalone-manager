@@ -166,7 +166,8 @@ def _device_facts(observation: Observation, facts: list[Fact], checks: list[Chec
         return
     vid = f"{device.vid:04X}" if device.vid is not None else NOT_IDENTIFIED
     pid = f"{device.pid:04X}" if device.pid is not None else NOT_IDENTIFIED
-    _add(facts, "port", "Porta COM", device.port, Origin.DETECTED, "Porta enumerada pelo Windows.")
+    port_label = "Dispositivo serial Linux" if observation.native_linux else "Porta COM"
+    _add(facts, "port", port_label, device.port, Origin.DETECTED, "Porta enumerada pelo sistema.")
     _add(
         facts,
         "vidpid",
@@ -195,7 +196,7 @@ def _device_facts(observation: Observation, facts: list[Fact], checks: list[Chec
         _check(
             checks,
             "port_busy",
-            "Porta COM ocupada",
+            f"{port_label} indisponível" if observation.native_linux else "Porta COM ocupada",
             Severity.WARNING,
             observation.port_message or f"A porta {device.port} está em uso. O cliente não foi aberto.",
             Origin.DETECTED,
@@ -205,7 +206,7 @@ def _device_facts(observation: Observation, facts: list[Fact], checks: list[Chec
         _check(
             checks,
             "port_free",
-            "Porta COM livre",
+            f"{port_label} livre",
             Severity.PASS,
             f"A porta {device.port} pôde ser aberta e foi fechada em seguida.",
             Origin.DETECTED,
@@ -266,6 +267,14 @@ def _parse_client(observation: Observation, text: str, facts: list[Fact], checks
     lowered = text.lower()
     disconnected = any(token in lowered for token in _DISCONNECT)
     identity = parse_identity(text, exit_code=observation.client_exit, expected_version=observation.version_file)
+    if identity.protocol_mismatch:
+        _check(
+            checks, "client_protocol_mismatch", "Protocolo incompatível",
+            Severity.WARNING, identity.summary, Origin.DETECTED, identity.protocol_mismatch,
+        )
+        _unverified_client(facts, identity.summary)
+        result["version_mismatch"] = True
+        return result
     has_hardware = bool(_first(_BOOT, text) or _first(_OS, text) or identity.mcu or "uc:" in lowered)
     if disconnected and not has_hardware:
         _check(
@@ -496,7 +505,9 @@ def _line(facts: list[Fact], key: str, label: str, value: str, usable: bool) -> 
 
 
 def _environment(observation: Observation, facts: list[Fact], checks: list[Check]) -> None:
-    if not observation.env_present or not observation.proxspace_present:
+    if observation.native_linux:
+        _add(facts, "environment", "Ambiente", "Linux nativo", Origin.DETECTED, "Checkout local do Iceman.")
+    elif not observation.env_present or not observation.proxspace_present:
         _add(
             facts,
             "proxspace",
@@ -603,7 +614,8 @@ def _environment(observation: Observation, facts: list[Fact], checks: list[Check
             "Ferramentas de compilação",
             UNAVAILABLE,
             Origin.UNAVAILABLE,
-            "arm-none-eabi-gcc não apareceu nos caminhos conhecidos do ProxSpace.",
+            "arm-none-eabi-gcc não apareceu no PATH." if observation.native_linux
+            else "arm-none-eabi-gcc não apareceu nos caminhos conhecidos do ProxSpace.",
         )
         _check(
             checks,

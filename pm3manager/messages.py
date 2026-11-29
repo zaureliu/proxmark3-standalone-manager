@@ -2,6 +2,10 @@
 
 
 class Msg:
+    CLIENT_PROTOCOL_MISMATCH = (
+        "O cliente Iceman é incompatível com o protocolo do firmware instalado. "
+        "Selecione e compile um checkout compatível com o firmware do dispositivo."
+    )
     NOT_FOUND = "Proxmark3 não encontrado."
     MODEL_UNCONFIRMED = "Não foi possível confirmar o modelo conectado."
     INCOMPATIBLE_MODULE = "Módulo incompatível com PM3GENERIC nesta instalação."

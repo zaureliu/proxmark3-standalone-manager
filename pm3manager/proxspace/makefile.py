@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from pm3manager.errors import MakefileError
+from pm3manager.errors import AppError, MakefileError
 from pm3manager.models import BuildConfig
 
 HEADER = "# --- BEGIN Proxmark3 Standalone Manager ---"
@@ -49,6 +49,13 @@ def strip_managed_blocks(text: str) -> str:
         if not skipping:
             output.append(line)
     return "\n".join(output).rstrip() + ("\n" if output else "")
+
+
+def unmanaged_config(text: str) -> str:
+    return "\n".join(
+        line for line in strip_managed_blocks(text).splitlines()
+        if line.strip() and not line.lstrip().startswith("#") and not _ASSIGN.match(line)
+    )
 
 
 def render_makefile(original: str, config: BuildConfig) -> str:
@@ -101,8 +108,8 @@ def validate_rendered(text: str, config: BuildConfig) -> None:
         raise MakefileError("E003", "Makefile.platform gerado ficou inconsistente.", "; ".join(problems))
 
 
-def _assert_platform_target(target: Path) -> None:
-    """Só o Makefile.platform de um checkout em pm3/proxmark3* pode ser substituído."""
+def _assert_platform_target(target: Path, native: bool = False) -> None:
+    """Autoriza a escrita apenas no arquivo de plataforma de um checkout válido."""
     if target.is_symlink() or target.name != "Makefile.platform":
         raise MakefileError(
             "E003",
@@ -110,6 +117,14 @@ def _assert_platform_target(target: Path) -> None:
             str(target),
         )
     repo = target.parent
+    if native:
+        from pm3manager.platform.linux import validate_checkout
+
+        try:
+            validate_checkout(repo)
+        except AppError as exc:
+            raise MakefileError("E003", "Makefile.platform fora de um checkout Iceman válido.", str(repo)) from exc
+        return
     pm3 = repo.parent
     if repo.is_symlink() or pm3.is_symlink() or pm3.name != "pm3" or not repo.name.startswith("proxmark3"):
         raise MakefileError(
@@ -129,7 +144,10 @@ def _assert_backup(backup: Path) -> None:
 
 
 class MakefileSession:
-    def __init__(self, repo: Path, state_dir: Path, backup_dir: Path, config: BuildConfig) -> None:
+    def __init__(
+        self, repo: Path, state_dir: Path, backup_dir: Path, config: BuildConfig, *, native: bool = False,
+    ) -> None:
+        self.native = native
         self.target = repo / "Makefile.platform"
         self.state_path = state_dir / "build_session.json"
         self.backup_dir = backup_dir
@@ -137,12 +155,12 @@ class MakefileSession:
         self.backup_path: Path | None = None
 
     def __enter__(self) -> "MakefileSession":
-        _assert_platform_target(self.target)
+        _assert_platform_target(self.target, self.native)
         if self.backup_dir.is_symlink():
             raise MakefileError("E003", "A pasta de backup é um link. Nada foi alterado.", str(self.backup_dir))
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self.backup_path = self.backup_dir / f"Makefile.platform.{stamp}.bak"
         _assert_backup(self.backup_path)
         existed = self.target.is_file()
@@ -189,7 +207,7 @@ class MakefileSession:
         backup = Path(state["backup"])
         target = Path(state["target"])
         try:
-            _assert_platform_target(target)
+            _assert_platform_target(target, self.native)
             if state.get("existed"):
                 _assert_backup(backup)
         except MakefileError:
@@ -213,7 +231,7 @@ class MakefileSession:
         temporary.replace(self.state_path)
 
 
-def recover_interrupted(state_dir: Path) -> str | None:
+def recover_interrupted(state_dir: Path, *, native: bool = False) -> str | None:
     state_path = state_dir / "build_session.json"
     if not state_path.is_file():
         return None
@@ -228,6 +246,7 @@ def recover_interrupted(state_dir: Path) -> str | None:
         state_dir=state_dir,
         backup_dir=Path(state["backup"]).parent,
         config=BuildConfig(platform="PM3GENERIC", standalone="LF_SAMYRUN"),
+        native=native,
     )
     session.state_path = state_path
     try:
